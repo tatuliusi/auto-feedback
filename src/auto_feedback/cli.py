@@ -67,9 +67,13 @@ def run(module: str, group: str, api_key: str | None, model: str | None):
             console.print("[yellow]Skipped.[/yellow]")
             return None
         elif action == "e":
-            edited = _edit_in_editor(feedback)
-            console.print("[green]Edited. Pasting...[/green]")
-            return edited
+            try:
+                edited = _edit_in_editor(feedback)
+                console.print("[green]Edited. Pasting...[/green]")
+                return edited
+            except Exception as e:
+                console.print(f"[red]Editor error: {e}. Using original feedback.[/red]")
+                return feedback
         else:
             console.print("[green]Pasting...[/green]")
             return feedback
@@ -125,9 +129,10 @@ def grade_file(file_path: str, api_key: str | None, model: str | None):
 
 
 def _edit_in_editor(text: str) -> str:
+    tmp = Path(tempfile.mktemp(suffix=".txt"))
+    tmp.write_text(text, encoding="utf-8")
     editor = os.environ.get("EDITOR", "nano")
-    with tempfile.NamedTemporaryFile(suffix=".txt", mode="w", delete=False, encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        subprocess.run([editor, f.name])
-        return Path(f.name).read_text(encoding="utf-8")
+    subprocess.run([editor, str(tmp)])
+    edited = tmp.read_text(encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+    return edited
