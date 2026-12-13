@@ -42,16 +42,18 @@ def _navigate_to_homeworks(page: Page, module_name: str, group_name: str) -> Non
 
 
 def _set_page_size_100(page: Page) -> None:
-    try:
-        combo = page.get_by_role("combobox").first
-        if combo.is_visible(timeout=3000):
-            combo.click()
-            time.sleep(0.5)
-            page.get_by_role("option", name="100").click()
-            page.wait_for_load_state("networkidle")
-            time.sleep(2)
-    except Exception:
-        pass
+    url = page.url
+    if "paginate=100" in url:
+        return
+    if "paginate=" in url:
+        import re
+        url = re.sub(r"paginate=\d+", "paginate=100", url)
+    elif "?" in url:
+        url += "&paginate=100"
+    else:
+        url += "?paginate=100"
+    page.goto(url, wait_until="networkidle")
+    time.sleep(2)
 
 
 def _extract_images_from_docx(docx_bytes: bytes) -> list[bytes]:
