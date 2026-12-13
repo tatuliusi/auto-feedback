@@ -275,6 +275,10 @@ def process_students(
                     feedback = grade_pdf(content_bytes, prompt, api_key=api_key, model=model)
             except Exception as e:
                 print(f"  Grading error: {e}")
+                if "RESOURCE_EXHAUSTED" in str(e) or "429" in str(e):
+                    print("\n  API quota exhausted. Stopping.")
+                    results.append({"student_name": student_name, "status": "error", "feedback": f"Grading error: {e}"})
+                    break
                 results.append({"student_name": student_name, "status": "error", "feedback": f"Grading error: {e}"})
                 continue
 
