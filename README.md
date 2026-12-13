@@ -1,4 +1,4 @@
-# auto-feedback
+# Auto Feedback
 
 Automated homework feedback tool for Skillwill courses.
 
