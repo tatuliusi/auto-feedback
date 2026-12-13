@@ -9,7 +9,12 @@ venv/
 # Secrets
 .env
 auth.json
-recorded_flow.py
 
-# Temp files
+# IDE
+.idea/
+.vscode/
+.claude/
+
+# Temp/misc
+recorded_flow.py
 *.tmp
