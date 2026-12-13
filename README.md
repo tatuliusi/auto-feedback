@@ -1,24 +1,28 @@
 # auto-feedback
 
-Automated homework feedback for Skillwill courses. Opens each student's submission in the browser, captures it (screenshot, PDF, or Word doc), sends to Gemini for verbal feedback in Georgian, and pastes it into the comment field — one student at a time.
+Automated homework feedback tool for Skillwill courses.
+
+Opens each student's submission in the browser, captures it (screenshot, PDF, or Word doc), sends it to Gemini for verbal feedback in Georgian, and pastes it into the comment field. One student at a time, fully reviewed before submitting.
 
 ## How it works
 
 For each student on the Homeworks page:
 
-1. **Check** — skip if feedback was already sent
-2. **Open** — click "View Details" to get the submission
-3. **Capture** — PDF: download raw bytes. Word doc: extract images (or text if no images). Screenshot: capture directly.
-4. **Grade** — send to Gemini Flash, which reads the student's code and writes verbal feedback in Georgian
-5. **Review** — you see the feedback in your terminal. Approve, edit, or skip.
-6. **Paste** — clicks "Send Feedback", fills the textbox, and submits
-7. **Next student**
-
-No file naming issues, no batch confusion — one student at a time, start to finish.
+1. **Check** if feedback was already sent. If yes, skip.
+2. **Open** the submission via "View Details".
+3. **Capture** the submission:
+   - PDF: download the full document
+   - Word (.docx) with screenshots: extract embedded images
+   - Word (.docx) text only: extract the text content
+   - Direct screenshot/image: capture as-is
+4. **Grade** by sending the captured content to Gemini Flash.
+5. **Review** the generated feedback in your terminal.
+6. **Submit** or edit/skip based on your decision.
+7. **Move to the next student.**
 
 ## Setup
 
-### 1. Install
+### 1. Install dependencies
 
 ```bash
 cd auto-feedback
@@ -29,30 +33,33 @@ playwright install chromium
 sudo playwright install-deps chromium
 ```
 
-### 2. Get a Gemini API key
+### 2. Configure the Gemini API key
 
 1. Go to [Google AI Studio](https://aistudio.google.com/apikey)
 2. Click "Create API Key"
-3. Copy `.env.example` to `.env` and paste your key:
+3. Create your `.env` file:
 
 ```bash
 cp .env.example .env
-# edit .env and add your key
 ```
 
-The free tier allows 20 requests/day. With billing enabled: ~$0.001-0.005 per student, ~$0.05-0.15 per assignment for 35 students.
+4. Open `.env` and paste your key.
 
-### 3. Save browser session
+> **Pricing:** The free tier allows 20 requests/day.
+> With billing enabled, it costs roughly $0.001-0.005 per student.
+> For a class of 35 students, that's about $0.05-0.15 per assignment.
+
+### 3. Save your browser session
 
 ```bash
 autofb login
 ```
 
-Opens a browser. Log into the admin platform, then press Enter. Session saved to `auth.json` (gitignored).
+This opens a browser window. Log into the admin platform, then come back to the terminal and press Enter. Your session is saved to `auth.json` (gitignored).
 
 ## Usage
 
-### Full flow
+### Running the feedback loop
 
 ```bash
 source .venv/bin/activate
@@ -60,47 +67,58 @@ export $(grep -v '^#' .env | xargs)
 autofb run
 ```
 
-Defaults to module "Python მონაცემთა ანალიზი" and group "ჯგუფი 2 (26-2". Override with:
+Default module and group:
+- Module: `Python მონაცემთა ანალიზი`
+- Group: `ჯგუფი 2 (26-2`
+
+To override:
 
 ```bash
 autofb run --module "Other Module" --group "Other Group"
 ```
 
-For each student you'll see the generated feedback and can:
-- **Enter** — approve and paste
-- **e** — edit in your text editor first
-- **s** — skip this student
-- **q** — quit
+### Interactive review
 
-Students who already have feedback are automatically skipped.
+For each student, you will see the generated feedback and choose an action:
 
-### Test grading on a single PDF (no browser)
+| Key | Action |
+|-----|--------|
+| `Enter` | Approve and submit |
+| `e` | Edit in your text editor, then submit |
+| `s` | Skip this student |
+| `q` | Quit |
+
+Students who already received feedback are automatically skipped.
+
+### Test grading without the browser
+
+To grade a single PDF file locally:
 
 ```bash
 autofb grade-file student.pdf
 ```
 
-## Submission formats supported
+## Supported submission formats
 
-| Format | How it's handled |
-|--------|-----------------|
-| PDF | Downloaded as raw bytes, sent directly to Gemini |
-| Word (.docx) with screenshots | Images extracted via python-docx, sent to Gemini |
-| Word (.docx) text only | Text extracted, sent to Gemini as code |
-| Screenshot/image | Captured directly, sent to Gemini |
+| Format | Handling |
+|--------|----------|
+| PDF | Full document downloaded and sent to Gemini |
+| Word (.docx) with screenshots | Embedded images extracted and sent to Gemini |
+| Word (.docx) text only | Text content extracted and sent to Gemini |
+| Screenshot / image | Captured directly and sent to Gemini |
 
-## File structure
+## Project structure
 
 ```
 auto-feedback/
 ├── src/auto_feedback/
-│   ├── cli.py        # Click CLI — run, login, grade-file
-│   ├── config.py     # Paths and env vars
-│   ├── grader.py     # Gemini API — screenshot, PDF, and text grading
-│   └── browser.py    # Playwright — per-student loop on the admin platform
+│   ├── cli.py          # CLI commands: run, login, grade-file
+│   ├── config.py       # Paths and environment variables
+│   ├── grader.py       # Gemini API: screenshot, PDF, and text grading
+│   └── browser.py      # Playwright: navigation and per-student loop
 ├── prompts/
-│   └── grade.txt     # Georgian verbal feedback prompt
-├── .env.example      # Template for API key config
-├── auth.json         # Saved browser session (gitignored)
-└── .env              # Your API key (gitignored)
+│   └── grade.txt       # Feedback prompt template (Georgian)
+├── .env.example        # Template for API key configuration
+├── .env                # Your API key (gitignored)
+└── auth.json           # Saved browser session (gitignored)
 ```
