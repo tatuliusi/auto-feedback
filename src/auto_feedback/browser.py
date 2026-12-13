@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, Page, BrowserContext, Download
+from playwright.sync_api import sync_playwright, Page
 
 from auto_feedback.config import AUTH_FILE, SKILLWILL_URL
 
@@ -20,59 +22,70 @@ def save_auth() -> None:
         browser.close()
 
 
-def _capture_visible_content(page: Page) -> tuple[str, bytes]:
-    """
-    Capture whatever is currently displayed in the browser.
-
-    Returns (content_type, data) where:
-    - ("screenshot", png_bytes) for images/PDFs rendered in browser
-    - content is always a full-page screenshot since PDFs and images
-      open directly in the browser viewer
-    """
+def _navigate_to_homeworks(page: Page, module_name: str, group_name: str) -> None:
+    """Navigate from the dashboard to a specific group's Homeworks tab."""
+    page.get_by_role("button", name="College").click()
+    page.get_by_role("link", name="Modules").click()
+    page.get_by_role("link", name=module_name).click()
+    page.get_by_role("link", name=group_name).click()
+    page.get_by_role("tab", name="Homeworks").click()
     page.wait_for_load_state("networkidle")
-    time.sleep(1)
-    screenshot = page.screenshot(full_page=True)
-    return "screenshot", screenshot
 
 
-def _handle_download(download: Download) -> tuple[str, bytes]:
-    """
-    Handle a file download (Word docs that can't open in browser).
-    Saves to a temp path, reads bytes, returns (content_type, data).
-    """
-    path = Path(download.path())
-    file_bytes = path.read_bytes()
-    suggested = download.suggested_filename.lower()
+def _set_page_size(page: Page, size: str = "100") -> None:
+    """Set pagination to show all students (100 per page)."""
+    page.get_by_role("option", name=size).click()
+    page.wait_for_load_state("networkidle")
 
-    if suggested.endswith(".pdf"):
-        return "pdf", file_bytes
-    elif suggested.endswith((".docx", ".doc")):
-        return "docx", file_bytes
-    else:
-        return "unknown", file_bytes
+
+def _capture_popup_as_screenshot(popup: Page) -> bytes:
+    """Screenshot a popup page (PDF/image opened in new tab)."""
+    popup.wait_for_load_state("networkidle")
+    time.sleep(2)
+    screenshot = popup.screenshot(full_page=True)
+    popup.close()
+    return screenshot
+
+
+def _convert_docx_to_pdf_bytes(docx_bytes: bytes) -> bytes:
+    """Convert Word doc bytes to PDF bytes via LibreOffice."""
+    with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
+        tmp.write(docx_bytes)
+        tmp_path = Path(tmp.name)
+    subprocess.run(
+        ["libreoffice", "--headless", "--convert-to", "pdf",
+         "--outdir", str(tmp_path.parent), str(tmp_path)],
+        check=True, capture_output=True,
+    )
+    pdf_path = tmp_path.with_suffix(".pdf")
+    pdf_bytes = pdf_path.read_bytes()
+    tmp_path.unlink(missing_ok=True)
+    pdf_path.unlink(missing_ok=True)
+    return pdf_bytes
 
 
 def process_students(
-    assignment_url: str,
+    module_name: str,
+    group_name: str,
     prompt: str,
     api_key: str | None = None,
     model: str | None = None,
     on_feedback: callable = None,
 ) -> list[dict]:
     """
-    One-by-one loop: for each student, open submission, capture it
-    (screenshot if it opens in browser, download if Word), send to Gemini,
-    then yield the feedback for review/paste.
+    One-by-one loop through students on the Homeworks page.
 
-    Handles three cases:
-    - PDF opens in browser → screenshot the viewer
-    - Image opens in browser → screenshot it
-    - Word doc triggers download → send file bytes to Gemini
+    For each student:
+    1. Click "View Details"
+    2. Click the submission link (opens popup + may trigger download)
+    3. Screenshot the popup OR handle the download
+    4. Send to Gemini → get verbal Georgian feedback
+    5. Call on_feedback for review/edit
+    6. Click "Send Feedback", fill the textbox, submit
+    7. Next student
 
-    CUSTOMIZE the selectors marked with --- CUSTOMIZE --- for your platform.
-
-    on_feedback(student_name, feedback_text, page) is called after Gemini
-    returns. It should return the final text to paste (or None to skip).
+    on_feedback(student_name, feedback_text, page) should return
+    the final text to paste, or None to skip.
     """
     from auto_feedback.grader import grade_screenshot, grade_pdf
 
@@ -85,27 +98,53 @@ def process_students(
             accept_downloads=True,
         )
         page = context.new_page()
-        page.goto(assignment_url, wait_until="networkidle")
+        page.goto(SKILLWILL_URL, wait_until="networkidle")
 
-        # --- CUSTOMIZE: selector for all student rows on the assignment page ---
-        student_rows = page.locator("[data-student-submission]").all()
-        total = len(student_rows)
+        _navigate_to_homeworks(page, module_name, group_name)
+        _set_page_size(page)
+
+        # Find all "View Details" buttons — one per student
+        detail_buttons = page.get_by_role("button", name="View Details").all()
+        total = len(detail_buttons)
 
         for i in range(total):
-            # Re-query rows each iteration (DOM may change after navigation)
-            page.goto(assignment_url, wait_until="networkidle")
-            rows = page.locator("[data-student-submission]").all()
-            if i >= len(rows):
+            # Re-query buttons each iteration (DOM refreshes after dialog close)
+            detail_buttons = page.get_by_role("button", name="View Details").all()
+            if i >= len(detail_buttons):
                 break
-            row = rows[i]
 
-            # --- CUSTOMIZE: selector for student name within the row ---
-            student_name = row.locator("[data-student-name]").inner_text().strip()
+            detail_buttons[i].click()
+            page.wait_for_load_state("networkidle")
+            time.sleep(1)
 
-            # Try to detect if clicking will trigger a download (Word docs)
-            # or open in browser (PDFs/images).
-            # We set up a download listener and a navigation race.
+            # Try to get the student name from the detail view
+            # (adjust if needed — depends on what the detail panel shows)
+            student_name = f"Student {i + 1}"
+            try:
+                # The dialog/detail view likely shows the student name somewhere
+                dialog = page.locator(".new-ui-dialog, [role='dialog']").first
+                if dialog.is_visible():
+                    header_text = dialog.locator("h2, h3, .student-name, .title").first.inner_text(timeout=2000)
+                    if header_text:
+                        student_name = header_text.strip()
+            except Exception:
+                pass
+
+            # Find and click the submission link (opens popup + may download)
+            submission_link = page.get_by_role("link").filter(has_text="კვირა").first
+            if not submission_link.is_visible(timeout=2000):
+                # No submission for this student
+                page.locator(".new-ui-dialog-overlay").click()
+                results.append({
+                    "student_name": student_name,
+                    "status": "no_submission",
+                    "feedback": "",
+                })
+                continue
+
+            # Set up listeners for both popup and download
             download_triggered = None
+            popup_page = None
 
             def on_download(dl):
                 nonlocal download_triggered
@@ -113,72 +152,57 @@ def process_students(
 
             page.on("download", on_download)
 
-            # --- CUSTOMIZE: click to open the student's submission ---
-            row.click()
+            with page.expect_popup(timeout=10000) as popup_info:
+                submission_link.click()
 
-            # Give the browser a moment to either navigate or start a download
+            try:
+                popup_page = popup_info.value
+            except Exception:
+                popup_page = None
+
             time.sleep(2)
+            page.remove_listener("download", on_download)
 
-            if download_triggered:
-                # Word doc or other downloadable file
-                content_type, file_bytes = _handle_download(download_triggered)
-                page.remove_listener("download", on_download)
-
-                try:
-                    if content_type == "pdf":
-                        feedback = grade_pdf(file_bytes, prompt, api_key=api_key, model=model)
-                    elif content_type in ("docx", "unknown"):
-                        # For Word docs, convert to PDF first via libreoffice,
-                        # then send to Gemini. Or use the raw bytes approach.
-                        import subprocess, tempfile
-                        with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
-                            tmp.write(file_bytes)
-                            tmp_path = Path(tmp.name)
-                        # Convert to PDF
-                        subprocess.run(
-                            ["libreoffice", "--headless", "--convert-to", "pdf",
-                             "--outdir", str(tmp_path.parent), str(tmp_path)],
-                            check=True, capture_output=True,
-                        )
-                        pdf_path = tmp_path.with_suffix(".pdf")
-                        pdf_bytes = pdf_path.read_bytes()
-                        tmp_path.unlink(missing_ok=True)
-                        pdf_path.unlink(missing_ok=True)
+            # Decide how to capture the content
+            try:
+                if popup_page and not popup_page.is_closed():
+                    # PDF or image opened in a new tab — screenshot it
+                    screenshot = _capture_popup_as_screenshot(popup_page)
+                    feedback = grade_screenshot(screenshot, prompt, api_key=api_key, model=model)
+                elif download_triggered:
+                    # Word doc or other file downloaded
+                    dl_path = download_triggered.path()
+                    file_bytes = Path(dl_path).read_bytes()
+                    suggested = download_triggered.suggested_filename.lower()
+                    if suggested.endswith((".docx", ".doc")):
+                        pdf_bytes = _convert_docx_to_pdf_bytes(file_bytes)
                         feedback = grade_pdf(pdf_bytes, prompt, api_key=api_key, model=model)
                     else:
                         feedback = grade_pdf(file_bytes, prompt, api_key=api_key, model=model)
-                except Exception as e:
+                else:
                     results.append({
                         "student_name": student_name,
                         "status": "error",
-                        "feedback": f"Gemini error: {e}",
+                        "feedback": "Could not open submission",
                     })
+                    page.locator(".new-ui-dialog-overlay").click()
                     continue
-            else:
-                # PDF or image opened in browser — screenshot it
-                page.remove_listener("download", on_download)
-                page.wait_for_load_state("networkidle")
-                time.sleep(1)
-                screenshot = page.screenshot(full_page=True)
+            except Exception as e:
+                results.append({
+                    "student_name": student_name,
+                    "status": "error",
+                    "feedback": f"Gemini error: {e}",
+                })
+                page.locator(".new-ui-dialog-overlay").click()
+                continue
 
-                try:
-                    feedback = grade_screenshot(
-                        screenshot, prompt, api_key=api_key, model=model,
-                    )
-                except Exception as e:
-                    results.append({
-                        "student_name": student_name,
-                        "status": "error",
-                        "feedback": f"Gemini error: {e}",
-                    })
-                    continue
-
-            # Let the caller review/edit the feedback
+            # Let the caller review/edit
             final_feedback = feedback
             if on_feedback:
                 final_feedback = on_feedback(student_name, feedback, page)
 
             if final_feedback is None:
+                page.locator(".new-ui-dialog-overlay").click()
                 results.append({
                     "student_name": student_name,
                     "status": "skipped",
@@ -186,21 +210,26 @@ def process_students(
                 })
                 continue
 
-            # --- CUSTOMIZE: navigate back and find the comment field ---
-            # You may need to go back to the assignment page or click a
-            # feedback tab. Update these selectors for your platform.
-            page.goto(assignment_url, wait_until="networkidle")
-            rows = page.locator("[data-student-submission]").all()
-            if i < len(rows):
-                # --- CUSTOMIZE: open feedback form for this student ---
-                feedback_btn = rows[i].locator("[data-feedback-btn]")
-                feedback_btn.click()
+            # Close the detail dialog, then click Send Feedback
+            page.locator(".new-ui-dialog-overlay").click()
+            time.sleep(0.5)
+
+            # Re-query and click Send Feedback for this student
+            send_buttons = page.get_by_role("button", name="Send Feedback").all()
+            if i < len(send_buttons):
+                send_buttons[i].click()
                 page.wait_for_load_state("networkidle")
+                time.sleep(0.5)
 
-                comment_field = page.locator("textarea.comment, [data-comment-field], #feedback-text")
-                comment_field.fill(final_feedback)
+                # Fill the feedback textbox in the dialog
+                feedback_input = page.get_by_role("textbox", name="Feedback")
+                feedback_input.fill(final_feedback)
 
-                submit_btn = page.locator("button[type='submit'], [data-submit-feedback]")
+                # Submit the feedback dialog
+                dialog = page.get_by_role("dialog", name="Send Feedback")
+                submit_btn = dialog.get_by_role("button", name="Send").or_(
+                    dialog.get_by_role("button", name="Submit")
+                )
                 submit_btn.click()
                 page.wait_for_load_state("networkidle")
 
@@ -212,6 +241,7 @@ def process_students(
 
             time.sleep(1)
 
+        context.storage_state(path=str(AUTH_FILE))
         browser.close()
 
     return results
