@@ -4,16 +4,16 @@ Automated homework feedback for Skillwill Python course. Opens each student's su
 
 ## How it works
 
-For each student on the assignment page:
+For each student on the Homeworks page:
 
-1. **Click** their submission
-2. **Capture** — if PDF/image opens in browser, screenshot it. If Word doc triggers a download, grab the file and convert to PDF.
+1. **Click** "View Details" to open their submission
+2. **Capture** — if PDF/image opens in a popup tab, screenshot it. If Word doc downloads, convert to PDF.
 3. **Grade** — send to Gemini Flash, which reads the Colab screenshots and writes verbal feedback in Georgian
 4. **Review** — you see the feedback in your terminal. Approve, edit, or skip.
-5. **Paste** — the tool fills the comment field and submits
+5. **Paste** — the tool clicks "Send Feedback", fills the textbox, and submits
 6. **Next student**
 
-No batch download, no file naming issues, no student-file matching.
+No file naming issues, no batch confusion — one student at a time, start to finish.
 
 ## Setup
 
@@ -21,13 +21,14 @@ No batch download, no file naming issues, no student-file matching.
 
 ```bash
 cd auto-feedback
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 playwright install chromium
+sudo playwright install-deps chromium
 ```
 
-LibreOffice is needed for Word doc conversion (only if students submit `.docx`):
+LibreOffice is needed only if students submit `.docx`:
 
 ```bash
 sudo apt install libreoffice-core
@@ -37,13 +38,12 @@ sudo apt install libreoffice-core
 
 1. Go to [Google AI Studio](https://aistudio.google.com/apikey)
 2. Click "Create API Key"
-3. Copy the key
 
 ```bash
 export GEMINI_API_KEY="your-key-here"
 ```
 
-Cost: ~$0.001-0.005 per student. For 35 students that's ~$0.05-0.15 per assignment.
+Cost: ~$0.001-0.005 per student. For 35 students ≈ $0.05-0.15 per assignment.
 
 ### 3. Save browser session
 
@@ -51,25 +51,20 @@ Cost: ~$0.001-0.005 per student. For 35 students that's ~$0.05-0.15 per assignme
 autofb login
 ```
 
-Opens a browser. Log into admin.skillwill.com, then press Enter in terminal. Session saved to `auth.json` (gitignored).
-
-### 4. Customize selectors
-
-The browser automation uses placeholder CSS selectors. Record your platform's actual ones:
-
-```bash
-playwright codegen --load-storage auth.json admin.skillwill.com
-```
-
-Click through: assignment page → student list → open a submission → find the comment field. Copy the selectors into `src/auto_feedback/browser.py` replacing the `[data-*]` placeholders.
+Opens a browser. Log into admin.skillwill.com, then press Enter. Session saved to `auth.json` (gitignored).
 
 ## Usage
 
 ### Full flow (one student at a time)
 
 ```bash
-autofb run "https://admin.skillwill.com/assignments/123" \
-    --homework ../tatia-skillwill-pda/practicals/module-01/homework/week-01-profile-card.md
+autofb run --homework path/to/homework.md
+```
+
+Defaults to module "Python მონაცემთა ანალიზი" and group "ჯგუფი 2 (26-2". Override with:
+
+```bash
+autofb run --homework path/to/homework.md --module "Other Module" --group "Other Group"
 ```
 
 For each student you'll see the generated feedback and can:
@@ -81,8 +76,7 @@ For each student you'll see the generated feedback and can:
 ### Test grading on a single PDF (no browser)
 
 ```bash
-autofb grade-file student.pdf \
-    --homework ../tatia-skillwill-pda/practicals/module-01/homework/week-01-profile-card.md
+autofb grade-file student.pdf --homework path/to/homework.md
 ```
 
 ## File structure
@@ -93,9 +87,9 @@ auto-feedback/
 │   ├── cli.py        # Click CLI — run, login, grade-file
 │   ├── config.py     # Paths and env vars
 │   ├── grader.py     # Gemini API — screenshot and PDF grading
-│   └── browser.py    # Playwright — per-student loop with capture
+│   └── browser.py    # Playwright — per-student loop on Skillwill admin
 ├── prompts/
-│   └── grade.txt     # Georgian feedback prompt template
+│   └── grade.txt     # Georgian verbal feedback prompt
 ├── auth.json         # Saved browser session (gitignored)
 └── .env              # API key (gitignored)
 ```
