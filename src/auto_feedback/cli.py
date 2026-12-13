@@ -34,11 +34,12 @@ def login():
 
 
 @main.command()
+@click.option("--homework", "-hw", default=None, help="Filter by homework name (e.g. 'კვირა 2 დავალება 3')")
 @click.option("--module", "-m", default=DEFAULT_MODULE, help="Module name on the platform")
 @click.option("--group", "-g", default=DEFAULT_GROUP, help="Group name on the platform")
 @click.option("--api-key", default=None, help="Gemini API key (or set GEMINI_API_KEY)")
 @click.option("--model", default=None, help="Gemini model name")
-def run(module: str, group: str, api_key: str | None, model: str | None):
+def run(homework: str | None, module: str, group: str, api_key: str | None, model: str | None):
     """
     Process all students one by one: open submission, grade with Gemini,
     review feedback, paste and submit.
@@ -51,7 +52,10 @@ def run(module: str, group: str, api_key: str | None, model: str | None):
     prompt = (PROMPTS_DIR / "grade.txt").read_text(encoding="utf-8")
 
     console.print(f"[bold]Module:[/bold] {module}")
-    console.print(f"[bold]Group:[/bold] {group}\n")
+    console.print(f"[bold]Group:[/bold] {group}")
+    if homework:
+        console.print(f"[bold]Homework:[/bold] {homework}")
+    console.print()
 
     def on_feedback(student_name: str, feedback: str, page) -> str | None:
         console.print(f"\n[bold cyan]{'=' * 50}[/bold cyan]")
@@ -83,6 +87,7 @@ def run(module: str, group: str, api_key: str | None, model: str | None):
             module_name=module,
             group_name=group,
             prompt=prompt,
+            homework_name=homework,
             api_key=key,
             model=model,
             on_feedback=on_feedback,
