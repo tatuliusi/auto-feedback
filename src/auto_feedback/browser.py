@@ -67,6 +67,15 @@ def _extract_images_from_docx(docx_bytes: bytes) -> list[bytes]:
     return images
 
 
+def _extract_text_from_docx(docx_bytes: bytes) -> str:
+    """Extract all text from a DOCX file (fallback when no images)."""
+    import io
+    from docx import Document
+
+    doc = Document(io.BytesIO(docx_bytes))
+    return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
+
+
 def _get_table_rows(page: Page) -> list:
     return page.locator("table tbody tr").all()
 
@@ -175,7 +184,7 @@ def process_students(
     4. Show feedback for review
     5. Click Send Feedback → paste and submit
     """
-    from auto_feedback.grader import grade_pdf, grade_screenshot
+    from auto_feedback.grader import grade_pdf, grade_screenshot, grade_text
 
     results = []
 
@@ -266,11 +275,16 @@ def process_students(
                     feedback = grade_screenshot(content_bytes, prompt, api_key=api_key, model=model)
                 elif content_type in (".docx", ".doc"):
                     images = _extract_images_from_docx(content_bytes)
-                    if not images:
-                        print("  No images found in DOCX")
-                        results.append({"student_name": student_name, "status": "error", "feedback": "No images found in DOCX"})
-                        continue
-                    feedback = grade_screenshot(images, prompt, api_key=api_key, model=model)
+                    if images:
+                        feedback = grade_screenshot(images, prompt, api_key=api_key, model=model)
+                    else:
+                        text = _extract_text_from_docx(content_bytes)
+                        if not text:
+                            print("  No images or text found in DOCX")
+                            results.append({"student_name": student_name, "status": "error", "feedback": "Empty DOCX"})
+                            continue
+                        print("  No images, using text fallback")
+                        feedback = grade_text(text, prompt, api_key=api_key, model=model)
                 else:
                     feedback = grade_pdf(content_bytes, prompt, api_key=api_key, model=model)
             except Exception as e:

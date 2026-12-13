@@ -86,3 +86,32 @@ def grade_pdf(
     )
 
     return response.text.strip()
+
+
+def grade_text(
+    code_text: str,
+    prompt: str,
+    api_key: str | None = None,
+    model: str | None = None,
+) -> str:
+    """Send plain text code to Gemini and get verbal feedback in Georgian."""
+    key = api_key or GEMINI_API_KEY
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY not set. Export it or pass --api-key.")
+
+    model_name = model or GEMINI_MODEL
+    client = genai.Client(api_key=key)
+
+    response = client.models.generate_content(
+        model=model_name,
+        contents=[
+            types.Content(
+                parts=[
+                    types.Part(text=f"სტუდენტის კოდი:\n\n{code_text}\n\n---\n\n{prompt}"),
+                ]
+            )
+        ],
+        config=types.GenerateContentConfig(temperature=0.3),
+    )
+
+    return response.text.strip()
