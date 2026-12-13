@@ -256,6 +256,7 @@ def process_students(
                     content_type, content_bytes = _fetch_submission(context, href)
                     print(f"  Fetched: {content_type} ({len(content_bytes)} bytes)")
                 except Exception as e:
+                    print(f"  Fetch error: {e}")
                     results.append({"student_name": student_name, "status": "error", "feedback": f"Fetch error: {e}"})
                     continue
 
@@ -266,12 +267,14 @@ def process_students(
                 elif content_type in (".docx", ".doc"):
                     images = _extract_images_from_docx(content_bytes)
                     if not images:
+                        print("  No images found in DOCX")
                         results.append({"student_name": student_name, "status": "error", "feedback": "No images found in DOCX"})
                         continue
                     feedback = grade_screenshot(images, prompt, api_key=api_key, model=model)
                 else:
                     feedback = grade_pdf(content_bytes, prompt, api_key=api_key, model=model)
             except Exception as e:
+                print(f"  Grading error: {e}")
                 results.append({"student_name": student_name, "status": "error", "feedback": f"Grading error: {e}"})
                 continue
 
