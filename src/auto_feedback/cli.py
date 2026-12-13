@@ -15,6 +15,9 @@ from auto_feedback.browser import process_students, save_auth
 
 console = Console()
 
+DEFAULT_MODULE = "Python მონაცემთა ანალიზი"
+DEFAULT_GROUP = "ჯგუფი 2 (26-2"
+
 
 @click.group()
 def main():
@@ -32,11 +35,12 @@ def login():
 
 
 @main.command()
-@click.argument("assignment_url")
 @click.option("--homework", "-hw", required=True, type=click.Path(exists=True), help="Path to homework .md file")
+@click.option("--module", "-m", default=DEFAULT_MODULE, help="Module name on the platform")
+@click.option("--group", "-g", default=DEFAULT_GROUP, help="Group name on the platform")
 @click.option("--api-key", default=None, help="Gemini API key (or set GEMINI_API_KEY)")
 @click.option("--model", default=None, help="Gemini model name")
-def run(assignment_url: str, homework: str, api_key: str | None, model: str | None):
+def run(homework: str, module: str, group: str, api_key: str | None, model: str | None):
     """
     Process all students one by one: open submission, grade with Gemini,
     review feedback, paste and submit.
@@ -51,11 +55,11 @@ def run(assignment_url: str, homework: str, api_key: str | None, model: str | No
     rubric, expected_output, description = _parse_homework(hw_text)
     prompt = build_prompt(description, rubric, expected_output)
 
-    console.print(f"[bold]Starting feedback loop for:[/bold] {hw_path.name}")
-    console.print(f"[dim]Assignment URL: {assignment_url}[/dim]\n")
+    console.print(f"[bold]Homework:[/bold] {hw_path.name}")
+    console.print(f"[bold]Module:[/bold] {module}")
+    console.print(f"[bold]Group:[/bold] {group}\n")
 
     def on_feedback(student_name: str, feedback: str, page) -> str | None:
-        """Interactive review: approve, edit, or skip each student's feedback."""
         console.print(f"\n[bold cyan]{'=' * 50}[/bold cyan]")
         console.print(f"[bold]Student:[/bold] {student_name}")
         console.print(Panel(feedback, title="Generated Feedback", border_style="green"))
@@ -78,7 +82,8 @@ def run(assignment_url: str, homework: str, api_key: str | None, model: str | No
 
     try:
         results = process_students(
-            assignment_url=assignment_url,
+            module_name=module,
+            group_name=group,
             prompt=prompt,
             api_key=key,
             model=model,
@@ -92,9 +97,12 @@ def run(assignment_url: str, homework: str, api_key: str | None, model: str | No
     submitted = sum(1 for r in results if r["status"] == "submitted")
     skipped = sum(1 for r in results if r["status"] == "skipped")
     errors = sum(1 for r in results if r["status"] == "error")
+    no_sub = sum(1 for r in results if r["status"] == "no_submission")
     console.print(f"[green]Submitted:[/green] {submitted}")
     if skipped:
         console.print(f"[yellow]Skipped:[/yellow] {skipped}")
+    if no_sub:
+        console.print(f"[dim]No submission:[/dim] {no_sub}")
     if errors:
         console.print(f"[red]Errors:[/red] {errors}")
 
