@@ -9,8 +9,7 @@ import click
 from rich.console import Console
 from rich.panel import Panel
 
-from auto_feedback.config import GEMINI_API_KEY
-from auto_feedback.grader import build_prompt
+from auto_feedback.config import GEMINI_API_KEY, PROMPTS_DIR
 from auto_feedback.browser import process_students, save_auth
 
 console = Console()
@@ -35,12 +34,11 @@ def login():
 
 
 @main.command()
-@click.option("--homework", "-hw", required=True, type=click.Path(exists=True), help="Path to homework .md file")
 @click.option("--module", "-m", default=DEFAULT_MODULE, help="Module name on the platform")
 @click.option("--group", "-g", default=DEFAULT_GROUP, help="Group name on the platform")
 @click.option("--api-key", default=None, help="Gemini API key (or set GEMINI_API_KEY)")
 @click.option("--model", default=None, help="Gemini model name")
-def run(homework: str, module: str, group: str, api_key: str | None, model: str | None):
+def run(module: str, group: str, api_key: str | None, model: str | None):
     """
     Process all students one by one: open submission, grade with Gemini,
     review feedback, paste and submit.
@@ -50,12 +48,8 @@ def run(homework: str, module: str, group: str, api_key: str | None, model: str 
         console.print("[red]No API key. Set GEMINI_API_KEY or pass --api-key.[/red]")
         raise SystemExit(1)
 
-    hw_path = Path(homework)
-    hw_text = hw_path.read_text(encoding="utf-8")
-    rubric, expected_output, description = _parse_homework(hw_text)
-    prompt = build_prompt(description, rubric, expected_output)
+    prompt = (PROMPTS_DIR / "grade.txt").read_text(encoding="utf-8")
 
-    console.print(f"[bold]Homework:[/bold] {hw_path.name}")
     console.print(f"[bold]Module:[/bold] {module}")
     console.print(f"[bold]Group:[/bold] {group}\n")
 
@@ -95,10 +89,13 @@ def run(homework: str, module: str, group: str, api_key: str | None, model: str 
 
     console.print(f"\n[bold]{'=' * 50}[/bold]")
     submitted = sum(1 for r in results if r["status"] == "submitted")
+    already = sum(1 for r in results if r["status"] == "already_done")
     skipped = sum(1 for r in results if r["status"] == "skipped")
     errors = sum(1 for r in results if r["status"] == "error")
     no_sub = sum(1 for r in results if r["status"] == "no_submission")
     console.print(f"[green]Submitted:[/green] {submitted}")
+    if already:
+        console.print(f"[dim]Already had feedback:[/dim] {already}")
     if skipped:
         console.print(f"[yellow]Skipped:[/yellow] {skipped}")
     if no_sub:
@@ -108,11 +105,10 @@ def run(homework: str, module: str, group: str, api_key: str | None, model: str 
 
 
 @main.command()
-@click.argument("pdf_path", type=click.Path(exists=True))
-@click.option("--homework", "-hw", required=True, type=click.Path(exists=True), help="Path to homework .md file")
+@click.argument("file_path", type=click.Path(exists=True))
 @click.option("--api-key", default=None, help="Gemini API key (or set GEMINI_API_KEY)")
 @click.option("--model", default=None, help="Gemini model name")
-def grade_file(pdf_path: str, homework: str, api_key: str | None, model: str | None):
+def grade_file(file_path: str, api_key: str | None, model: str | None):
     """Grade a single PDF file (for testing without browser automation)."""
     from auto_feedback.grader import grade_pdf
 
@@ -121,67 +117,11 @@ def grade_file(pdf_path: str, homework: str, api_key: str | None, model: str | N
         console.print("[red]No API key. Set GEMINI_API_KEY or pass --api-key.[/red]")
         raise SystemExit(1)
 
-    hw_path = Path(homework)
-    hw_text = hw_path.read_text(encoding="utf-8")
-    rubric, expected_output, description = _parse_homework(hw_text)
-    prompt = build_prompt(description, rubric, expected_output)
-
-    pdf_bytes = Path(pdf_path).read_bytes()
-    console.print(f"[bold]Grading {pdf_path}...[/bold]")
+    prompt = (PROMPTS_DIR / "grade.txt").read_text(encoding="utf-8")
+    pdf_bytes = Path(file_path).read_bytes()
+    console.print(f"[bold]Grading {file_path}...[/bold]")
     feedback = grade_pdf(pdf_bytes, prompt, api_key=key, model=model)
     console.print(Panel(feedback, title="Feedback", border_style="green"))
-
-
-def _parse_homework(text: str) -> tuple[str, str, str]:
-    """Extract rubric, expected output, and description from homework markdown."""
-    lines = text.split("\n")
-
-    desc_lines = []
-    in_desc = False
-    for line in lines:
-        if line.strip().startswith("## აღწერა"):
-            in_desc = True
-            continue
-        if in_desc and line.strip().startswith("## "):
-            break
-        if in_desc:
-            desc_lines.append(line)
-    description = "\n".join(desc_lines).strip()
-
-    rubric_lines = []
-    in_rubric = False
-    for line in lines:
-        if "შეფასების კრიტერიუმ" in line:
-            in_rubric = True
-            continue
-        if in_rubric and line.strip().startswith("---"):
-            if rubric_lines:
-                break
-            continue
-        if in_rubric and line.strip().startswith("|"):
-            rubric_lines.append(line)
-        elif in_rubric and line.strip() == "" and rubric_lines:
-            break
-    rubric = "\n".join(rubric_lines).strip()
-
-    in_code = False
-    output_blocks = []
-    current_block = []
-    for line in lines:
-        if line.strip() == "```" and in_code:
-            output_blocks.append("\n".join(current_block))
-            current_block = []
-            in_code = False
-        elif in_code:
-            current_block.append(line)
-        if "მოსალოდნელი შედეგი" in line:
-            in_code = False
-        if line.strip().startswith("```") and not in_code:
-            in_code = True
-            current_block = []
-    expected_output = "\n---\n".join(output_blocks)
-
-    return rubric, expected_output, description
 
 
 def _edit_in_editor(text: str) -> str:
