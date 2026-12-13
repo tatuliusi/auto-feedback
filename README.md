@@ -63,7 +63,6 @@ This opens a browser window. Log into the admin platform, then come back to the 
 
 ```bash
 source .venv/bin/activate
-export $(grep -v '^#' .env | xargs)
 autofb run
 ```
 
