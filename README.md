@@ -112,6 +112,14 @@ autofb grade-file student.pdf
 | Word (.docx) text only | Text content extracted and sent to Gemini |
 | Screenshot / image | Captured directly and sent to Gemini |
 
+## Contributing
+
+Contributions are welcome. If you have ideas, suggestions, or bug reports:
+
+1. Open an [issue](https://github.com/tatuliusi/auto-feedback/issues) to describe the problem or feature request.
+2. Fork the repo and create a branch for your changes.
+3. Submit a [pull request](https://github.com/tatuliusi/auto-feedback/pulls) with a clear description of what you changed and why.
+
 ## Project structure
 
 ```
