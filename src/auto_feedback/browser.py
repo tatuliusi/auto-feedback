@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -23,11 +21,7 @@ def save_auth() -> None:
 
 
 def _navigate_to_homeworks(page: Page, module_name: str, group_name: str) -> None:
-    # If already on the homeworks page, skip navigation
-    if "tab=homeworks" in page.url:
-        return
-
-    # May already be in College section
+    # Always navigate from College → Modules to ensure correct group
     college_btn = page.get_by_role("button", name="College")
     if college_btn.is_visible(timeout=3000):
         college_btn.click()
@@ -60,20 +54,17 @@ def _set_page_size_100(page: Page) -> None:
         pass
 
 
-def _convert_docx_to_pdf_bytes(docx_bytes: bytes) -> bytes:
-    with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
-        tmp.write(docx_bytes)
-        tmp_path = Path(tmp.name)
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "pdf",
-         "--outdir", str(tmp_path.parent), str(tmp_path)],
-        check=True, capture_output=True,
-    )
-    pdf_path = tmp_path.with_suffix(".pdf")
-    pdf_bytes = pdf_path.read_bytes()
-    tmp_path.unlink(missing_ok=True)
-    pdf_path.unlink(missing_ok=True)
-    return pdf_bytes
+def _extract_images_from_docx(docx_bytes: bytes) -> list[bytes]:
+    """Extract all images from a DOCX file (Colab screenshots)."""
+    import io
+    from docx import Document
+
+    doc = Document(io.BytesIO(docx_bytes))
+    images = []
+    for rel in doc.part.rels.values():
+        if "image" in rel.reltype:
+            images.append(rel.target_part.blob)
+    return images
 
 
 def _get_table_rows(page: Page) -> list:
@@ -88,6 +79,17 @@ def _get_student_name(row) -> str:
     except Exception:
         pass
     return "Unknown"
+
+
+def _has_feedback(row) -> bool:
+    try:
+        cells = row.locator("td").all()
+        if len(cells) >= 5:
+            feedback_date = cells[4].inner_text(timeout=2000).strip()
+            return feedback_date != "-" and feedback_date != ""
+    except Exception:
+        pass
+    return False
 
 
 def _close_dialog(page: Page) -> None:
@@ -105,9 +107,10 @@ def _close_dialog(page: Page) -> None:
 
 def _fetch_submission(context: BrowserContext, href: str) -> tuple[str, bytes]:
     """
-    Fetch submission from S3 URL. Handles two cases:
+    Fetch submission from S3 URL. Handles three cases:
     - DOCX/DOC: triggers a download → returns (".docx", file_bytes)
-    - PDF/image: opens in browser → returns ("screenshot", png_bytes)
+    - PDF: fetch raw bytes → returns (".pdf", pdf_bytes)
+    - Image: opens in browser → returns ("screenshot", png_bytes)
     """
     new_page = context.new_page()
 
@@ -127,8 +130,24 @@ def _fetch_submission(context: BrowserContext, href: str) -> tuple[str, bytes]:
     except Exception:
         pass
 
-    # No download — PDF/image opened in browser, screenshot it
+    new_page.close()
+
+    # No download — fetch raw bytes directly (captures full PDF, all pages)
     try:
+        response = context.request.get(href)
+        content_type = response.headers.get("content-type", "")
+        raw_bytes = response.body()
+        if "pdf" in content_type:
+            return ".pdf", raw_bytes
+        if "image" in content_type:
+            return "screenshot", raw_bytes
+    except Exception:
+        pass
+
+    # Last resort — reopen and screenshot
+    new_page = context.new_page()
+    try:
+        new_page.goto(href, timeout=15000)
         new_page.wait_for_load_state("networkidle")
     except Exception:
         pass
@@ -183,7 +202,14 @@ def process_students(
             row = rows[i]
 
             student_name = _get_student_name(row)
-            print(f"\n[{i+1}/{total}] {student_name}...")
+            print(f"\n[{i+1}/{total}] {student_name}...", end="")
+
+            if _has_feedback(row):
+                print(" already has feedback, skipping.")
+                results.append({"student_name": student_name, "status": "already_done", "feedback": ""})
+                continue
+
+            print()
 
             # Click View Details
             view_btn = row.get_by_role("button", name="View Details")
@@ -191,41 +217,58 @@ def process_students(
                 results.append({"student_name": student_name, "status": "no_submission", "feedback": ""})
                 continue
 
-            view_btn.click()
-            page.wait_for_load_state("networkidle")
-            time.sleep(1)
-
-            # Get the submission link from the dialog
-            dialog = page.get_by_role("dialog").first
-            link = dialog.get_by_role("link").first
-            if not link.is_visible(timeout=3000):
-                _close_dialog(page)
-                results.append({"student_name": student_name, "status": "no_submission", "feedback": ""})
-                continue
-
-            href = link.get_attribute("href")
-            if not href:
-                _close_dialog(page)
-                results.append({"student_name": student_name, "status": "error", "feedback": "No href on link"})
-                continue
-
-            _close_dialog(page)
-
-            # Fetch the submission from S3
+            # Click might open a popup (PDF) or a dialog (DOCX/other)
+            content_type = None
+            content_bytes = None
             try:
-                content_type, content_bytes = _fetch_submission(context, href)
+                with page.expect_popup(timeout=5000) as popup_info:
+                    view_btn.click()
+                popup_page = popup_info.value
+                try:
+                    popup_page.wait_for_load_state("networkidle", timeout=10000)
+                except Exception:
+                    pass
+                popup_url = popup_page.url
+                popup_page.close()
+                content_type, content_bytes = _fetch_submission(context, popup_url)
                 print(f"  Fetched: {content_type} ({len(content_bytes)} bytes)")
-            except Exception as e:
-                results.append({"student_name": student_name, "status": "error", "feedback": f"Fetch error: {e}"})
-                continue
+            except Exception:
+                # No popup — check dialog for a link
+                page.wait_for_load_state("networkidle")
+                time.sleep(1)
+
+                dialog = page.get_by_role("dialog").first
+                link = dialog.get_by_role("link").first
+                if not link.is_visible(timeout=3000):
+                    _close_dialog(page)
+                    results.append({"student_name": student_name, "status": "no_submission", "feedback": ""})
+                    continue
+
+                href = link.get_attribute("href")
+                if not href:
+                    _close_dialog(page)
+                    results.append({"student_name": student_name, "status": "error", "feedback": "No href on link"})
+                    continue
+
+                _close_dialog(page)
+
+                try:
+                    content_type, content_bytes = _fetch_submission(context, href)
+                    print(f"  Fetched: {content_type} ({len(content_bytes)} bytes)")
+                except Exception as e:
+                    results.append({"student_name": student_name, "status": "error", "feedback": f"Fetch error: {e}"})
+                    continue
 
             # Send to Gemini
             try:
                 if content_type == "screenshot":
                     feedback = grade_screenshot(content_bytes, prompt, api_key=api_key, model=model)
                 elif content_type in (".docx", ".doc"):
-                    pdf_bytes = _convert_docx_to_pdf_bytes(content_bytes)
-                    feedback = grade_pdf(pdf_bytes, prompt, api_key=api_key, model=model)
+                    images = _extract_images_from_docx(content_bytes)
+                    if not images:
+                        results.append({"student_name": student_name, "status": "error", "feedback": "No images found in DOCX"})
+                        continue
+                    feedback = grade_screenshot(images, prompt, api_key=api_key, model=model)
                 else:
                     feedback = grade_pdf(content_bytes, prompt, api_key=api_key, model=model)
             except Exception as e:

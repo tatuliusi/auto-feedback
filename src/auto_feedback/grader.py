@@ -23,12 +23,12 @@ def build_prompt(homework_description: str, rubric: str, expected_output: str) -
 
 
 def grade_screenshot(
-    screenshot_bytes: bytes,
+    screenshot_bytes: bytes | list[bytes],
     prompt: str,
     api_key: str | None = None,
     model: str | None = None,
 ) -> str:
-    """Send a screenshot to Gemini and get verbal feedback in Georgian."""
+    """Send one or more images to Gemini and get verbal feedback in Georgian."""
     key = api_key or GEMINI_API_KEY
     if not key:
         raise RuntimeError("GEMINI_API_KEY not set. Export it or pass --api-key.")
@@ -36,20 +36,18 @@ def grade_screenshot(
     model_name = model or GEMINI_MODEL
     client = genai.Client(api_key=key)
 
-    img_b64 = base64.b64encode(screenshot_bytes).decode("ascii")
+    if isinstance(screenshot_bytes, bytes):
+        screenshot_bytes = [screenshot_bytes]
+
+    parts = []
+    for img in screenshot_bytes:
+        img_b64 = base64.b64encode(img).decode("ascii")
+        parts.append(types.Part(inline_data=types.Blob(mime_type="image/png", data=img_b64)))
+    parts.append(types.Part(text=prompt))
 
     response = client.models.generate_content(
         model=model_name,
-        contents=[
-            types.Content(
-                parts=[
-                    types.Part(
-                        inline_data=types.Blob(mime_type="image/png", data=img_b64)
-                    ),
-                    types.Part(text=prompt),
-                ]
-            )
-        ],
+        contents=[types.Content(parts=parts)],
         config=types.GenerateContentConfig(temperature=0.3),
     )
 
