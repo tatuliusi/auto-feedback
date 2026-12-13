@@ -1,25 +1,14 @@
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, BrowserContext
+from playwright.sync_api import sync_playwright, Page, BrowserContext, Download
 
-from auto_feedback.config import AUTH_FILE, SKILLWILL_URL, SUBMISSIONS_DIR, FEEDBACK_DIR
-
-
-MANIFEST_FILE = SUBMISSIONS_DIR / "manifest.json"
+from auto_feedback.config import AUTH_FILE, SKILLWILL_URL
 
 
-def _get_context(playwright, headless: bool = False) -> BrowserContext:
-    browser = playwright.chromium.launch(headless=headless)
-    if AUTH_FILE.exists():
-        return browser.new_context(storage_state=str(AUTH_FILE))
-    return browser.new_context()
-
-
-def save_auth(headless: bool = False) -> None:
+def save_auth() -> None:
     """Open a browser for manual login, then save session to auth.json."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=False)
@@ -31,26 +20,66 @@ def save_auth(headless: bool = False) -> None:
         browser.close()
 
 
-def download_submissions(
+def _capture_visible_content(page: Page) -> tuple[str, bytes]:
+    """
+    Capture whatever is currently displayed in the browser.
+
+    Returns (content_type, data) where:
+    - ("screenshot", png_bytes) for images/PDFs rendered in browser
+    - content is always a full-page screenshot since PDFs and images
+      open directly in the browser viewer
+    """
+    page.wait_for_load_state("networkidle")
+    time.sleep(1)
+    screenshot = page.screenshot(full_page=True)
+    return "screenshot", screenshot
+
+
+def _handle_download(download: Download) -> tuple[str, bytes]:
+    """
+    Handle a file download (Word docs that can't open in browser).
+    Saves to a temp path, reads bytes, returns (content_type, data).
+    """
+    path = Path(download.path())
+    file_bytes = path.read_bytes()
+    suggested = download.suggested_filename.lower()
+
+    if suggested.endswith(".pdf"):
+        return "pdf", file_bytes
+    elif suggested.endswith((".docx", ".doc")):
+        return "docx", file_bytes
+    else:
+        return "unknown", file_bytes
+
+
+def process_students(
     assignment_url: str,
-    headless: bool = False,
-    download_dir: Path | None = None,
+    prompt: str,
+    api_key: str | None = None,
+    model: str | None = None,
+    on_feedback: callable = None,
 ) -> list[dict]:
     """
-    Download all student submissions from an assignment page.
+    One-by-one loop: for each student, open submission, capture it
+    (screenshot if it opens in browser, download if Word), send to Gemini,
+    then yield the feedback for review/paste.
 
-    This function needs to be customized for your platform's DOM structure.
-    Use `playwright codegen admin.skillwill.com` to record the navigation
-    and update the selectors below.
+    Handles three cases:
+    - PDF opens in browser → screenshot the viewer
+    - Image opens in browser → screenshot it
+    - Word doc triggers download → send file bytes to Gemini
 
-    Returns a manifest: list of {student_name, file_path, submission_url}.
+    CUSTOMIZE the selectors marked with --- CUSTOMIZE --- for your platform.
+
+    on_feedback(student_name, feedback_text, page) is called after Gemini
+    returns. It should return the final text to paste (or None to skip).
     """
-    dest = download_dir or SUBMISSIONS_DIR
-    dest.mkdir(parents=True, exist_ok=True)
-    manifest = []
+    from auto_feedback.grader import grade_screenshot, grade_pdf
+
+    results = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
+        browser = p.chromium.launch(headless=False)
         context = browser.new_context(
             storage_state=str(AUTH_FILE) if AUTH_FILE.exists() else None,
             accept_downloads=True,
@@ -58,111 +87,131 @@ def download_submissions(
         page = context.new_page()
         page.goto(assignment_url, wait_until="networkidle")
 
-        # --- CUSTOMIZE THESE SELECTORS ---
-        # Record your flow with: playwright codegen --save-storage auth.json admin.skillwill.com
-        # Then replace the selectors below with the ones from your recording.
+        # --- CUSTOMIZE: selector for all student rows on the assignment page ---
+        student_rows = page.locator("[data-student-submission]").all()
+        total = len(student_rows)
 
-        # Example: find all student submission rows
-        # rows = page.locator("CSS_SELECTOR_FOR_SUBMISSION_ROWS").all()
-        rows = page.locator("[data-student-submission]").all()
+        for i in range(total):
+            # Re-query rows each iteration (DOM may change after navigation)
+            page.goto(assignment_url, wait_until="networkidle")
+            rows = page.locator("[data-student-submission]").all()
+            if i >= len(rows):
+                break
+            row = rows[i]
 
-        for row in rows:
+            # --- CUSTOMIZE: selector for student name within the row ---
             student_name = row.locator("[data-student-name]").inner_text().strip()
-            safe_name = student_name.replace(" ", "_")
 
-            # Click to open submission detail / trigger download
-            download_link = row.locator("[data-download-link]")
-            with page.expect_download() as download_info:
-                download_link.click()
-            download = download_info.value
+            # Try to detect if clicking will trigger a download (Word docs)
+            # or open in browser (PDFs/images).
+            # We set up a download listener and a navigation race.
+            download_triggered = None
 
-            ext = Path(download.suggested_filename).suffix or ".pdf"
-            file_path = dest / f"{safe_name}{ext}"
-            download.save_as(str(file_path))
+            def on_download(dl):
+                nonlocal download_triggered
+                download_triggered = dl
 
-            submission_url = row.locator("a").first.get_attribute("href") or ""
+            page.on("download", on_download)
 
-            manifest.append({
+            # --- CUSTOMIZE: click to open the student's submission ---
+            row.click()
+
+            # Give the browser a moment to either navigate or start a download
+            time.sleep(2)
+
+            if download_triggered:
+                # Word doc or other downloadable file
+                content_type, file_bytes = _handle_download(download_triggered)
+                page.remove_listener("download", on_download)
+
+                try:
+                    if content_type == "pdf":
+                        feedback = grade_pdf(file_bytes, prompt, api_key=api_key, model=model)
+                    elif content_type in ("docx", "unknown"):
+                        # For Word docs, convert to PDF first via libreoffice,
+                        # then send to Gemini. Or use the raw bytes approach.
+                        import subprocess, tempfile
+                        with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
+                            tmp.write(file_bytes)
+                            tmp_path = Path(tmp.name)
+                        # Convert to PDF
+                        subprocess.run(
+                            ["libreoffice", "--headless", "--convert-to", "pdf",
+                             "--outdir", str(tmp_path.parent), str(tmp_path)],
+                            check=True, capture_output=True,
+                        )
+                        pdf_path = tmp_path.with_suffix(".pdf")
+                        pdf_bytes = pdf_path.read_bytes()
+                        tmp_path.unlink(missing_ok=True)
+                        pdf_path.unlink(missing_ok=True)
+                        feedback = grade_pdf(pdf_bytes, prompt, api_key=api_key, model=model)
+                    else:
+                        feedback = grade_pdf(file_bytes, prompt, api_key=api_key, model=model)
+                except Exception as e:
+                    results.append({
+                        "student_name": student_name,
+                        "status": "error",
+                        "feedback": f"Gemini error: {e}",
+                    })
+                    continue
+            else:
+                # PDF or image opened in browser — screenshot it
+                page.remove_listener("download", on_download)
+                page.wait_for_load_state("networkidle")
+                time.sleep(1)
+                screenshot = page.screenshot(full_page=True)
+
+                try:
+                    feedback = grade_screenshot(
+                        screenshot, prompt, api_key=api_key, model=model,
+                    )
+                except Exception as e:
+                    results.append({
+                        "student_name": student_name,
+                        "status": "error",
+                        "feedback": f"Gemini error: {e}",
+                    })
+                    continue
+
+            # Let the caller review/edit the feedback
+            final_feedback = feedback
+            if on_feedback:
+                final_feedback = on_feedback(student_name, feedback, page)
+
+            if final_feedback is None:
+                results.append({
+                    "student_name": student_name,
+                    "status": "skipped",
+                    "feedback": feedback,
+                })
+                continue
+
+            # --- CUSTOMIZE: navigate back and find the comment field ---
+            # You may need to go back to the assignment page or click a
+            # feedback tab. Update these selectors for your platform.
+            page.goto(assignment_url, wait_until="networkidle")
+            rows = page.locator("[data-student-submission]").all()
+            if i < len(rows):
+                # --- CUSTOMIZE: open feedback form for this student ---
+                feedback_btn = rows[i].locator("[data-feedback-btn]")
+                feedback_btn.click()
+                page.wait_for_load_state("networkidle")
+
+                comment_field = page.locator("textarea.comment, [data-comment-field], #feedback-text")
+                comment_field.fill(final_feedback)
+
+                submit_btn = page.locator("button[type='submit'], [data-submit-feedback]")
+                submit_btn.click()
+                page.wait_for_load_state("networkidle")
+
+            results.append({
                 "student_name": student_name,
-                "file_path": str(file_path),
-                "submission_url": submission_url,
+                "status": "submitted",
+                "feedback": final_feedback,
             })
 
-        browser.close()
-
-    MANIFEST_FILE.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    return manifest
-
-
-def upload_feedback(
-    feedback_dir: Path | None = None,
-    headless: bool = False,
-    dry_run: bool = False,
-) -> list[dict]:
-    """
-    Upload feedback comments back to each student's submission page.
-
-    Reads the manifest to know which URL corresponds to which student,
-    then reads their feedback JSON file and pastes the feedback text
-    into the comment field.
-
-    CUSTOMIZE the selectors for your platform's comment form.
-    """
-    fb_dir = feedback_dir or FEEDBACK_DIR
-    if not MANIFEST_FILE.exists():
-        raise FileNotFoundError("No manifest.json found. Run download first.")
-
-    manifest = json.loads(MANIFEST_FILE.read_text(encoding="utf-8"))
-    results = []
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        context = browser.new_context(
-            storage_state=str(AUTH_FILE) if AUTH_FILE.exists() else None,
-        )
-        page = context.new_page()
-
-        for entry in manifest:
-            student_name = entry["student_name"]
-            submission_url = entry["submission_url"]
-            safe_name = student_name.replace(" ", "_")
-
-            feedback_file = fb_dir / f"{safe_name}.json"
-            if not feedback_file.exists():
-                results.append({"student": student_name, "status": "skipped", "reason": "no feedback file"})
-                continue
-
-            feedback_data = json.loads(feedback_file.read_text(encoding="utf-8"))
-            feedback_text = feedback_data.get("feedback", "")
-            if not feedback_text:
-                results.append({"student": student_name, "status": "skipped", "reason": "empty feedback"})
-                continue
-
-            if dry_run:
-                results.append({"student": student_name, "status": "dry_run", "feedback_preview": feedback_text[:100]})
-                continue
-
-            full_url = submission_url if submission_url.startswith("http") else SKILLWILL_URL + submission_url
-            page.goto(full_url, wait_until="networkidle")
-
-            # --- CUSTOMIZE THESE SELECTORS ---
-            # Replace with actual selectors from your platform's comment form.
-            comment_field = page.locator("[data-comment-field], textarea.comment, #feedback-text")
-            comment_field.fill(feedback_text)
-
-            submit_btn = page.locator("[data-submit-feedback], button[type='submit']")
-            submit_btn.click()
-            page.wait_for_load_state("networkidle")
-
-            results.append({"student": student_name, "status": "uploaded"})
             time.sleep(1)
 
         browser.close()
 
     return results
-
-
-def load_manifest() -> list[dict]:
-    if not MANIFEST_FILE.exists():
-        return []
-    return json.loads(MANIFEST_FILE.read_text(encoding="utf-8"))
