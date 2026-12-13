@@ -180,6 +180,7 @@ def process_students(
     module_name: str,
     group_name: str,
     prompt: str,
+    homework_name: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
     on_feedback: callable = None,
@@ -219,6 +220,11 @@ def process_students(
             if i >= len(rows):
                 break
             row = rows[i]
+
+            if homework_name:
+                assignment = _get_assignment_name(row)
+                if homework_name.lower() not in assignment.lower():
+                    continue
 
             student_name = _get_student_name(row)
             print(f"\n[{i+1}/{total}] {student_name}...", end="")
