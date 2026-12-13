@@ -30,12 +30,7 @@ def _navigate_to_homeworks(page: Page, module_name: str, group_name: str) -> Non
     page.get_by_role("link", name=group_name).click()
     page.get_by_role("tab", name="Homeworks").click()
     page.wait_for_load_state("networkidle")
-
-
-def _set_page_size(page: Page, size: str = "100") -> None:
-    """Set pagination to show all students (100 per page)."""
-    page.get_by_role("option", name=size).click()
-    page.wait_for_load_state("networkidle")
+    time.sleep(2)
 
 
 def _capture_popup_as_screenshot(popup: Page) -> bytes:
@@ -64,6 +59,22 @@ def _convert_docx_to_pdf_bytes(docx_bytes: bytes) -> bytes:
     return pdf_bytes
 
 
+def _get_table_rows(page: Page) -> list:
+    """Get all data rows from the homeworks table (skip header)."""
+    return page.locator("table tbody tr").all()
+
+
+def _get_student_name(row) -> str:
+    """Extract student name from the User Name column (2nd column)."""
+    try:
+        cells = row.locator("td").all()
+        if len(cells) >= 2:
+            return cells[1].inner_text(timeout=2000).strip()
+    except Exception:
+        pass
+    return "Unknown"
+
+
 def process_students(
     module_name: str,
     group_name: str,
@@ -75,17 +86,15 @@ def process_students(
     """
     One-by-one loop through students on the Homeworks page.
 
-    For each student:
-    1. Click "View Details"
-    2. Click the submission link (opens popup + may trigger download)
-    3. Screenshot the popup OR handle the download
-    4. Send to Gemini → get verbal Georgian feedback
-    5. Call on_feedback for review/edit
-    6. Click "Send Feedback", fill the textbox, submit
-    7. Next student
-
-    on_feedback(student_name, feedback_text, page) should return
-    the final text to paste, or None to skip.
+    For each row in the table:
+    1. Read student name from the User Name column
+    2. Click "View Details" to open their submission dialog
+    3. Click the submission link (opens popup or triggers download)
+    4. Screenshot the popup or handle the download
+    5. Send to Gemini → get verbal Georgian feedback
+    6. Call on_feedback for review/edit
+    7. Click "Send Feedback", fill the textbox, submit
+    8. Next student
     """
     from auto_feedback.grader import grade_screenshot, grade_pdf
 
@@ -101,40 +110,23 @@ def process_students(
         page.goto(SKILLWILL_URL, wait_until="networkidle")
 
         _navigate_to_homeworks(page, module_name, group_name)
-        _set_page_size(page)
 
-        # Find all "View Details" buttons — one per student
-        detail_buttons = page.get_by_role("button", name="View Details").all()
-        total = len(detail_buttons)
+        rows = _get_table_rows(page)
+        total = len(rows)
+        print(f"Found {total} student submissions.")
 
         for i in range(total):
-            # Re-query buttons each iteration (DOM refreshes after dialog close)
-            detail_buttons = page.get_by_role("button", name="View Details").all()
-            if i >= len(detail_buttons):
+            # Re-query rows each iteration (DOM may refresh)
+            rows = _get_table_rows(page)
+            if i >= len(rows):
                 break
+            row = rows[i]
 
-            detail_buttons[i].click()
-            page.wait_for_load_state("networkidle")
-            time.sleep(1)
+            student_name = _get_student_name(row)
 
-            # Try to get the student name from the detail view
-            # (adjust if needed — depends on what the detail panel shows)
-            student_name = f"Student {i + 1}"
-            try:
-                # The dialog/detail view likely shows the student name somewhere
-                dialog = page.locator(".new-ui-dialog, [role='dialog']").first
-                if dialog.is_visible():
-                    header_text = dialog.locator("h2, h3, .student-name, .title").first.inner_text(timeout=2000)
-                    if header_text:
-                        student_name = header_text.strip()
-            except Exception:
-                pass
-
-            # Find and click the submission link (opens popup + may download)
-            submission_link = page.get_by_role("link").filter(has_text="კვირა").first
-            if not submission_link.is_visible(timeout=2000):
-                # No submission for this student
-                page.locator(".new-ui-dialog-overlay").click()
+            # Click View Details in this row
+            view_btn = row.get_by_role("button", name="View Details")
+            if not view_btn.is_visible(timeout=2000):
                 results.append({
                     "student_name": student_name,
                     "status": "no_submission",
@@ -142,9 +134,24 @@ def process_students(
                 })
                 continue
 
-            # Set up listeners for both popup and download
+            view_btn.click()
+            page.wait_for_load_state("networkidle")
+            time.sleep(1)
+
+            # Find the submission link in the dialog
+            submission_link = page.get_by_role("link").filter(has_text="კვირა").first
+            if not submission_link.is_visible(timeout=3000):
+                page.keyboard.press("Escape")
+                time.sleep(0.5)
+                results.append({
+                    "student_name": student_name,
+                    "status": "no_submission",
+                    "feedback": "",
+                })
+                continue
+
+            # Listen for download (Word docs) and popup (PDFs/images)
             download_triggered = None
-            popup_page = None
 
             def on_download(dl):
                 nonlocal download_triggered
@@ -152,25 +159,23 @@ def process_students(
 
             page.on("download", on_download)
 
-            with page.expect_popup(timeout=10000) as popup_info:
-                submission_link.click()
-
+            popup_page = None
             try:
+                with page.expect_popup(timeout=10000) as popup_info:
+                    submission_link.click()
                 popup_page = popup_info.value
             except Exception:
-                popup_page = None
+                pass
 
             time.sleep(2)
             page.remove_listener("download", on_download)
 
-            # Decide how to capture the content
+            # Capture content — screenshot popup or handle download
             try:
                 if popup_page and not popup_page.is_closed():
-                    # PDF or image opened in a new tab — screenshot it
                     screenshot = _capture_popup_as_screenshot(popup_page)
                     feedback = grade_screenshot(screenshot, prompt, api_key=api_key, model=model)
                 elif download_triggered:
-                    # Word doc or other file downloaded
                     dl_path = download_triggered.path()
                     file_bytes = Path(dl_path).read_bytes()
                     suggested = download_triggered.suggested_filename.lower()
@@ -180,29 +185,34 @@ def process_students(
                     else:
                         feedback = grade_pdf(file_bytes, prompt, api_key=api_key, model=model)
                 else:
+                    page.keyboard.press("Escape")
+                    time.sleep(0.5)
                     results.append({
                         "student_name": student_name,
                         "status": "error",
                         "feedback": "Could not open submission",
                     })
-                    page.locator(".new-ui-dialog-overlay").click()
                     continue
             except Exception as e:
+                page.keyboard.press("Escape")
+                time.sleep(0.5)
                 results.append({
                     "student_name": student_name,
                     "status": "error",
                     "feedback": f"Gemini error: {e}",
                 })
-                page.locator(".new-ui-dialog-overlay").click()
                 continue
 
-            # Let the caller review/edit
+            # Close the detail dialog
+            page.keyboard.press("Escape")
+            time.sleep(0.5)
+
+            # Let the caller review/edit the feedback
             final_feedback = feedback
             if on_feedback:
                 final_feedback = on_feedback(student_name, feedback, page)
 
             if final_feedback is None:
-                page.locator(".new-ui-dialog-overlay").click()
                 results.append({
                     "student_name": student_name,
                     "status": "skipped",
@@ -210,36 +220,29 @@ def process_students(
                 })
                 continue
 
-            # Close the detail dialog, then click Send Feedback
-            page.locator(".new-ui-dialog-overlay").click()
-            time.sleep(0.5)
-
-            # Re-query and click Send Feedback for this student
-            send_buttons = page.get_by_role("button", name="Send Feedback").all()
-            if i < len(send_buttons):
-                send_buttons[i].click()
+            # Click Send Feedback for this row
+            rows = _get_table_rows(page)
+            if i < len(rows):
+                send_btn = rows[i].get_by_role("button", name="Send Feedback")
+                send_btn.click()
                 page.wait_for_load_state("networkidle")
                 time.sleep(0.5)
 
-                # Fill the feedback textbox in the dialog
                 feedback_input = page.get_by_role("textbox", name="Feedback")
                 feedback_input.fill(final_feedback)
 
-                # Submit the feedback dialog
+                # Find and click the submit button in the dialog
                 dialog = page.get_by_role("dialog", name="Send Feedback")
-                submit_btn = dialog.get_by_role("button", name="Send").or_(
-                    dialog.get_by_role("button", name="Submit")
-                )
+                submit_btn = dialog.get_by_role("button").filter(has_text="Send")
                 submit_btn.click()
                 page.wait_for_load_state("networkidle")
+                time.sleep(1)
 
             results.append({
                 "student_name": student_name,
                 "status": "submitted",
                 "feedback": final_feedback,
             })
-
-            time.sleep(1)
 
         context.storage_state(path=str(AUTH_FILE))
         browser.close()
