@@ -80,6 +80,16 @@ def _get_table_rows(page: Page) -> list:
     return page.locator("table tbody tr").all()
 
 
+def _get_assignment_name(row) -> str:
+    try:
+        cells = row.locator("td").all()
+        if cells:
+            return cells[0].inner_text(timeout=2000).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _get_student_name(row) -> str:
     try:
         cells = row.locator("td").all()
