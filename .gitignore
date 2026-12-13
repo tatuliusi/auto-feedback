@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Secrets
+.env
+auth.json
+
+# Data (local only)
+data/submissions/*
+data/feedback/*
+!data/submissions/.gitkeep
+!data/feedback/.gitkeep
