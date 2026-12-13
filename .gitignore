@@ -10,8 +10,5 @@ venv/
 .env
 auth.json
 
-# Data (local only)
-data/submissions/*
-data/feedback/*
-!data/submissions/.gitkeep
-!data/feedback/.gitkeep
+# Temp files
+*.tmp
