@@ -212,6 +212,7 @@ def process_students(
 
         _navigate_to_homeworks(page, module_name, group_name)
         _set_page_size_100(page)
+        homeworks_url = page.url
 
         rows = _get_table_rows(page)
         total = len(rows)
@@ -339,7 +340,8 @@ def process_students(
                 submit_btn.click()
                 page.wait_for_load_state("networkidle")
                 time.sleep(1)
-                _set_page_size_100(page)
+                page.goto(homeworks_url, wait_until="networkidle")
+                time.sleep(1)
 
             results.append({"student_name": student_name, "status": "submitted", "feedback": final_feedback})
 
