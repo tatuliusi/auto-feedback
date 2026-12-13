@@ -6,5 +6,5 @@ PROMPTS_DIR = PROJECT_ROOT / "prompts"
 AUTH_FILE = PROJECT_ROOT / "auth.json"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 SKILLWILL_URL = os.environ.get("SKILLWILL_URL", "https://admin.skillwill.com")
