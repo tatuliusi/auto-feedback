@@ -66,6 +66,12 @@ source .venv/bin/activate
 autofb run
 ```
 
+To process only a specific homework:
+
+```bash
+autofb run --homework "კვირა 2 დავალება 3"
+```
+
 Default module and group:
 - Module: `Python მონაცემთა ანალიზი`
 - Group: `ჯგუფი 2 (26-2`
