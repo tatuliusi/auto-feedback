@@ -303,6 +303,7 @@ def process_students(
                 submit_btn.click()
                 page.wait_for_load_state("networkidle")
                 time.sleep(1)
+                _set_page_size_100(page)
 
             results.append({"student_name": student_name, "status": "submitted", "feedback": final_feedback})
 
